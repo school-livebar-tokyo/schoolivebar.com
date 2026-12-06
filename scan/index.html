@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="入場スキャナー">
+<meta name="theme-color" content="#111111">
+<title>SCHOOL 入場スキャナー</title>
+<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: -apple-system, "Hiragino Sans", sans-serif; margin: 0; padding: 12px 12px 24px; background: #111; color: #fff; }
+  h1 { font-size: 16px; margin: 2px 0 10px; font-weight: bold; opacity: .8; }
+  input { width: 100%; font-size: 18px; padding: 12px; border-radius: 10px; border: 0; }
+  button { display: block; width: 100%; text-align: center; margin-top: 10px; padding: 16px; font-size: 18px; font-weight: bold; border: 0; border-radius: 12px; background: #fff; color: #111; }
+  button.sub { background: #333; color: #fff; font-size: 15px; padding: 12px; }
+  #reader { width: 100%; border-radius: 12px; overflow: hidden; background: #000; }
+  #reader video { object-fit: cover; }
+  #res { margin-top: 12px; padding: 18px; border-radius: 14px; display: none; }
+  #res.ok { background: #0b7a3e; }
+  #res.warn { background: #b26a00; }
+  #res.ng { background: #b00020; }
+  #res.wait { background: #333; }
+  .big { font-size: 30px; font-weight: bold; margin: 4px 0; }
+  .mid { font-size: 20px; font-weight: bold; }
+  .row { display: flex; gap: 8px; }
+  .row > * { flex: 1; }
+  .small { font-size: 13px; opacity: .8; line-height: 1.6; }
+  #pinBox, #main { display: none; }
+  #manualBox { display: none; margin-top: 10px; }
+</style>
+</head>
+<body>
+
+<div id="pinBox">
+  <h1>SCHOOL 入場スキャナー</h1>
+  <input id="pin" type="password" inputmode="numeric" placeholder="スタッフ暗証番号" autocomplete="off">
+  <button id="pinGo">開始</button>
+  <div id="pinMsg" class="small" style="margin-top:8px"></div>
+</div>
+
+<div id="main">
+  <h1>SCHOOL 入場スキャナー</h1>
+  <div id="reader"></div>
+  <div id="camMsg" class="small" style="margin-top:8px"></div>
+  <div id="res"></div>
+  <div class="row">
+    <button class="sub" id="manualOpen">注文IDで探す</button>
+    <button class="sub" id="logout">暗証番号を変える</button>
+  </div>
+  <div id="manualBox" class="row">
+    <input id="manual" placeholder="注文ID（T…）" autocapitalize="characters">
+    <button id="manualGo" style="margin-top:0;flex:0 0 90px">照会</button>
+  </div>
+</div>
+
+<script>
+// 事前決済チケット GAS の WebApp（/exec）
+var API = 'https://script.google.com/macros/s/AKfycbwnw8yqHgTVRjeCINdGbm7FzLxKc9pE6yVrIZqT0q1TnxJCNuTgjaTk8zyTH7CYKFGz/exec';
+
+var PIN = '';
+var busy = false;
+var current = null;
+var scanner = null;
+var lastCode = '';
+var lastAt = 0;
+
+function $(id) { return document.getElementById(id); }
+function store(k, v) {
+  try {
+    if (v === undefined) return window.localStorage.getItem(k);
+    if (v === null) window.localStorage.removeItem(k); else window.localStorage.setItem(k, v);
+  } catch (e) { return null; }
+  return null;
+}
+function esc(s) { var d = document.createElement('div'); d.textContent = s == null ? '' : String(s); return d.innerHTML; }
+
+function api(body, cb) {
+  var xhr = new XMLHttpRequest();
+  xhr.open('POST', API, true);
+  xhr.setRequestHeader('Content-Type', 'text/plain;charset=utf-8');
+  xhr.timeout = 20000;
+  xhr.onload = function () {
+    var r;
+    try { r = JSON.parse(xhr.responseText); } catch (e) { r = { ok: false, msg: '応答を読めませんでした', net: true }; }
+    cb(r);
+  };
+  xhr.onerror = xhr.ontimeout = function () { cb({ ok: false, msg: '通信エラー。電波を確認してもう一度', net: true }); };
+  xhr.send(JSON.stringify(body));
+}
+
+// 音と振動（成功＝高い音1回、ダメ＝低い音2回）
+var audioCtx = null;
+function beep(ok) {
+  try {
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    var times = ok ? [0] : [0, 0.22];
+    for (var i = 0; i < times.length; i++) {
+      var o = audioCtx.createOscillator(), g = audioCtx.createGain();
+      o.frequency.value = ok ? 1320 : 330;
+      o.connect(g); g.connect(audioCtx.destination);
+      g.gain.value = 0.15;
+      o.start(audioCtx.currentTime + times[i]);
+      o.stop(audioCtx.currentTime + times[i] + 0.15);
+    }
+  } catch (e) {}
+  try { if (navigator.vibrate) navigator.vibrate(ok ? 80 : [120, 80, 120]); } catch (e2) {}
+}
+
+function show(cls, html) {
+  var r = $('res');
+  r.className = cls;
+  r.innerHTML = html;
+  r.style.display = 'block';
+}
+
+// ===== 暗証番号 =====
+function start() {
+  var saved = store('school_staff_pin');
+  if (saved) { tryPin(saved, true); return; }
+  $('pinBox').style.display = 'block';
+}
+
+function tryPin(pin, silent) {
+  $('pinMsg').textContent = silent ? '' : '確認中…';
+  api({ action: 'pin', pin: pin }, function (r) {
+    if (r.ok) {
+      PIN = pin;
+      store('school_staff_pin', pin);
+      $('pinBox').style.display = 'none';
+      $('main').style.display = 'block';
+      startCamera();
+      var k = (location.search.match(/[?&]k=([0-9a-f]{64})/) || [])[1];
+      if (k) {
+        history.replaceState(null, '', location.pathname);
+        lookup(k);
+      }
+    } else {
+      store('school_staff_pin', null);
+      $('pinBox').style.display = 'block';
+      $('pinMsg').textContent = silent ? '' : r.msg;
+    }
+  });
+}
+
+$('pinGo').onclick = function () { tryPin($('pin').value.trim(), false); };
+$('pin').onkeydown = function (e) { if (e.keyCode === 13) $('pinGo').onclick(); };
+$('logout').onclick = function () { store('school_staff_pin', null); location.reload(); };
+
+// ===== カメラ =====
+function startCamera() {
+  try {
+    scanner = new Html5Qrcode('reader', { formatsToSupport: [Html5QrcodeSupportedFormats.QR_CODE] });
+    scanner.start(
+      { facingMode: 'environment' },
+      { fps: 12, qrbox: function (w, h) { var s = Math.floor(Math.min(w, h) * 0.75); return { width: s, height: s }; }, aspectRatio: 1 },
+      function (text) { lookup(text); },
+      function () {}
+    ).catch(function () {
+      $('camMsg').textContent = 'カメラを使えません。ブラウザの設定でカメラを許可してください（iPhoneはSafariで開くのがおすすめ）。';
+    });
+  } catch (e) {
+    $('camMsg').textContent = 'カメラを起動できませんでした。';
+  }
+}
+
+// ===== 照会・入場 =====
+function lookup(code) {
+  if (busy) return;
+  var now = Date.now();
+  if (code === lastCode && now - lastAt < 4000) return; // 同じQRの連続読み取りを無視
+  lastCode = code;
+  lastAt = now;
+  busy = true;
+  current = null;
+  show('wait', '<div class="mid">確認中…</div>');
+  api({ action: 'lookup', pin: PIN, code: code }, function (v) {
+    busy = false;
+    if (!v.ok) {
+      if (/暗証番号/.test(v.msg || '')) { store('school_staff_pin', null); location.reload(); return; }
+      beep(false);
+      show('ng', '<div class="big">×</div><div class="mid">' + esc(v.msg) + '</div>');
+      return;
+    }
+    current = v;
+    renderTicket(v, null);
+  });
+}
+
+function renderTicket(v, note) {
+  var left = v.qty - v.entered;
+  var head = '<div class="small">' + esc(v.date) + '　' + esc(v.title) + '</div>'
+    + '<div class="big">' + esc(v.name) + ' 様</div>'
+    + '<div class="mid">入場 ' + v.entered + ' / ' + v.qty + '人</div>'
+    + (v.lastEntry ? '<div class="small">最終入場 ' + esc(v.lastEntry) + '</div>' : '');
+  if (note) head = '<div class="mid">' + esc(note) + '</div>' + head;
+  if (v.invalid) { beep(false); show('ng', '<div class="big">× 無効</div>' + esc(v.invalid) + head); return; }
+  if (left <= 0) { beep(false); show('ng', '<div class="big">入場済み</div>' + head); return; }
+  if (v.notToday) head = '<div class="mid">⚠ 本日の公演ではありません</div>' + head;
+  var btns = '<div class="row">';
+  btns += '<button onclick="admit(' + left + ')">' + left + '人 入場</button>';
+  if (left > 1) btns += '<button onclick="admit(1)">1人だけ</button>';
+  btns += '</div>';
+  beep(!v.notToday);
+  show(v.notToday || v.entered > 0 ? 'warn' : 'ok', head + btns);
+}
+
+function admit(n) {
+  if (!current || busy) return;
+  busy = true;
+  var token = current.token;
+  show('wait', '<div class="mid">記録中…</div>');
+  api({ action: 'admit', pin: PIN, token: token, count: n }, function (r) {
+    busy = false;
+    if (!r.ok) {
+      if (r.view) { r.view.token = token; current = r.view; renderTicket(current, r.msg); }
+      else { beep(false); show('ng', '<div class="big">×</div><div class="mid">' + esc(r.msg) + '</div>'); }
+      return;
+    }
+    var v = r.view;
+    beep(true);
+    show('ok', '<div class="big">✓ 入場OK</div><div class="mid">' + esc(v.name) + ' 様　' + v.entered + ' / ' + v.qty + '人</div>');
+    current = null;
+  });
+}
+
+$('manualOpen').onclick = function () {
+  var b = $('manualBox');
+  b.style.display = b.style.display === 'flex' ? 'none' : 'flex';
+};
+$('manualGo').onclick = function () {
+  var v = $('manual').value.trim();
+  if (v) { lastCode = ''; lookup(v); }
+};
+
+start();
+</script>
+</body>
+</html>
