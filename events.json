@@ -1,1 +1,16 @@
-[]
+[
+  {
+    "date": "2027-01-06",
+    "title": "ともちゃん赤ちゃんごきげんライブ8『明けましておめでとうございます！2027年めでたいお正月お年玉ガショーン大吉ライブだよ！お参りきてね！！！』",
+    "artists": "モグライダー ともしげ / ネコニスズ 舘野",
+    "time": "18:30 / 19:00",
+    "price": "前売3,100円／当日3,600円（1ドリンク代600円込み）",
+    "type": "LIVE",
+    "snsPosted": true,
+    "pickup": false,
+    "images": [
+      "https://drive.google.com/thumbnail?id=1Jl96CoODb6irqXNM1ghSbD2lV1744a41&sz=w400"
+    ],
+    "url": "#"
+  }
+]
